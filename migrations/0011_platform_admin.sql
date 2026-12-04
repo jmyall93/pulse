@@ -33,3 +33,14 @@ CREATE TABLE IF NOT EXISTS platform_admin_audit (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_platform_admin_company_audit ON platform_admin_audit(company_id,created_at);
+
+-- The operator pins the existing demo owner's user ID after applying the migration.
+-- No bootstrap owner is inferred, and the password is never seeded by this file.
+CREATE TABLE IF NOT EXISTS platform_admin_config (
+  id INTEGER PRIMARY KEY CHECK (id=1),
+  owner_user_id TEXT NOT NULL,
+  salt TEXT,
+  password_hash TEXT,
+  initialized_at TEXT,
+  CHECK ((salt IS NULL) = (password_hash IS NULL))
+);

@@ -26,6 +26,21 @@
       <button type="submit">Sign in</button>
     </form>
   </section>
+  <section class="panel login" id="initial-setup" hidden>
+    <p class="eyebrow">REYLEX / ONE-TIME OWNER SETUP</p>
+    <h1>Set up platform sign-in</h1>
+    <p class="muted">Generate a password for <strong>Pulse-Admin / jmyall</strong>. Save it in your password manager first. PULSE can’t show it again after setup.</p>
+    <form id="bootstrap-form">
+      <label>Generated password <input name="password" type="password" readonly autocomplete="new-password"></label>
+      <div class="actions">
+        <button type="button" class="quiet" id="generate-password">Generate password</button>
+        <button type="button" class="quiet" id="show-password">Show</button>
+        <button type="button" class="quiet" id="copy-password">Copy</button>
+      </div>
+      <label><input class="confirm-box" type="checkbox" name="saved" required> I saved this password privately</label>
+      <button type="submit">Set password and sign in</button>
+    </form>
+  </section>
   <section id="workspace" hidden>
     <div class="heading">
       <div><p class="eyebrow">REYLEX / PLATFORM ADMINISTRATION</p><h1>Companies &amp; access</h1><p class="muted">Create workspaces, manage users and control how many paid or demo seats they can use.</p></div>

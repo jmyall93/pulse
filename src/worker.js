@@ -1,4 +1,4 @@
-import { onRequest } from './api.js';
+import { onRequest, currentTenant } from './api.js';
 import { handlePlatformAdmin } from './platform-admin.js';
 
 export default {
@@ -9,7 +9,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/api/platform-admin' || url.pathname.startsWith('/api/platform-admin/')) {
-      return handlePlatformAdmin(request, env);
+      return handlePlatformAdmin(request, env, currentTenant);
     }
     if (['/admin', '/admin/'].includes(url.pathname) && ['GET', 'HEAD'].includes(request.method)) {
       const adminUrl = new URL('/admin-shell.txt', url.origin);

@@ -14,7 +14,7 @@ function make(tag,text) {
   return n;
 }
 function sessionState(session) {
-  current=session;
+  current=session;el('initial-setup').hidden=true;
   el('signin').hidden=Boolean(session);el('workspace').hidden=!session;
   el('logout').hidden=!session;el('identity').hidden=!session;
   el('identity').textContent=session?session.username+' · '+session.company_id:'';
@@ -140,7 +140,40 @@ bind(el('manage-user'),async(data,form)=>{
   }
   form.reset();el('user-dialog').close();await loadCompanies(target.company);flash('User saved.',true);
 });
+const bootstrap=el('bootstrap-form'), passwordField=bootstrap.elements.password;
+el('generate-password').addEventListener('click',()=>{
+  const bytes=crypto.getRandomValues(new Uint8Array(24));
+  passwordField.value=btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_');
+  passwordField.type='password';el('show-password').textContent='Show';bootstrap.elements.saved.checked=false;
+  flash('Password generated. Save it privately before continuing.',true);
+});
+el('show-password').addEventListener('click',()=>{
+  if(!passwordField.value)return;
+  passwordField.type=passwordField.type==='password'?'text':'password';
+  el('show-password').textContent=passwordField.type==='password'?'Show':'Hide';
+});
+el('copy-password').addEventListener('click',async()=>{
+  if(!passwordField.value)return;
+  try{await navigator.clipboard.writeText(passwordField.value);flash('Copied. Save it in your password manager and clear your clipboard afterward.',true);}
+  catch{flash('Clipboard access is unavailable. Use Show to copy the password manually.');}
+});
+bind(bootstrap,async(data,form)=>{
+  if(!data.password||!data.saved)throw new Error('Generate and save the password first.');
+  try{
+    await call('/bootstrap','POST',{password:data.password});
+    history.replaceState(null,'','/admin');
+    el('initial-setup').hidden=true;el('signin').hidden=false;
+    await call('/login','POST',{company_id:'Pulse-Admin',username:'jmyall',password:data.password});
+    sessionState(await call('/session'));await loadCompanies();
+    flash('Platform password set.',true);
+  }finally{form.reset();passwordField.type='password';}
+});
 (async()=>{
+  if(new URLSearchParams(location.search).get('setup')==='1'){
+    try{await call('/bootstrap');el('signin').hidden=true;el('initial-setup').hidden=false;}
+    catch(e){flash(e.message);}
+    return;
+  }
   try{sessionState(await call('/session'));await loadCompanies();}
   catch(e){if(e.status!==401)flash(e.message);}
 })();

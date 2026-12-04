@@ -2,7 +2,7 @@ import { sha, passwordHash, roles, provisionUser, validNewPassword, isConstraint
 const json=(v,s=200,headers={})=>new Response(JSON.stringify(v),{status:s,headers:{'Content-Type':'application/json',...headers}});
 const cookie=(token,maxAge)=>`pulse_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 const uid=()=>crypto.randomUUID();
-async function current(request,db){const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)pulse_session=([^;]+)/)?.[1];if(!token)return null;return await db.prepare('SELECT u.id,u.name,u.email,u.role,u.company_id,u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.disabled_at IS NULL').bind(await sha(token),Date.now()).first()}
+export async function currentTenant(request,db){const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)pulse_session=([^;]+)/)?.[1];if(!token)return null;return await db.prepare('SELECT u.id,u.name,u.email,u.role,u.company_id,u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.disabled_at IS NULL').bind(await sha(token),Date.now()).first()}
 async function body(request){try{return await request.json()}catch{return {}}}
 const clean=(v,n=300)=>String(v??'').trim().slice(0,n);
 const companyId=v=>clean(v,64).toLowerCase();
@@ -43,7 +43,7 @@ export async function onRequest({request,env}){
   const id='WO-'+Date.now().toString(36).toUpperCase()+'-'+uid().slice(0,4).toUpperCase();
   await db.prepare('INSERT INTO work_orders(id,title,description,location,requester_name,requester_email,source,priority,company_id) VALUES(?,?,?,?,?,?,?,?,?)').bind(id,title,description,location,name,email,'Outside Request','Normal','pulse-demo').run();return json({ok:true,id},201);
  }
- const user=await current(request,db);if(!user)return json({error:'Please sign in'},401);
+ const user=await currentTenant(request,db);if(!user)return json({error:'Please sign in'},401);
 
 
 

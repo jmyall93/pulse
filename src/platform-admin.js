@@ -6,7 +6,7 @@ const ttl=90*60;
 const adminCompany='Pulse-Admin';
 const adminUser='jmyall';
 const invalidSecret=/^(.)\1+$|password|changeme|letmein/i;
-const securePassword = p=>typeof p==='string'&&p.length>=20&&p.length<=128&&p.trim().length>=20&&!invalidSecret.test(p);
+const securePassword = p=>typeof p==='string'&&p.length>=24&&p.length<=128&&p.trim().length>=24&&!invalidSecret.test(p);
 const authCookie=(token,maxAge)=>`${cookieName}=${token}; Path=${prefix}; Secure; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 const json=(payload,status=200,headers={})=>new Response(JSON.stringify(payload),{
   status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}
@@ -44,15 +44,33 @@ const entry=(db,company,action,id)=>db.prepare('INSERT INTO platform_admin_audit
   .bind(crypto.randomUUID(),company,action,id,adminUser);
 const activeUsers = `SELECT COUNT(*) FROM users u WHERE u.company_id=companies.id AND u.disabled_at IS NULL`;
 
-export async function handlePlatformAdmin(request,env) {
-  const db=env.PULSE_DB, secret=env.PULSE_ADMIN_PASSWORD;
-  if(!db||!securePassword(secret))return error('Platform sign-in is not configured. Ask the REYLEX operator to set a strong Worker secret.',503);
+export async function handlePlatformAdmin(request,env,currentTenant) {
+  const db=env.PULSE_DB;
+  if(!db)return error('Platform database is not configured.',503);
   const url=new URL(request.url), method=request.method, path=url.pathname.slice(prefix.length);
   const source=request.headers.get('Origin');
   if(!['GET','HEAD'].includes(method)&&((source&&source!==url.origin)||request.headers.get('Sec-Fetch-Site')==='cross-site'))return error('Cross-site request not allowed.',403);
   try {
     const now=Date.now();
-    const epoch=await sha('pulse-platform-admin-v1:'+secret);
+    const config=await db.prepare('SELECT owner_user_id,salt,password_hash FROM platform_admin_config WHERE id=1').first();
+    if(path==='/bootstrap'&&['GET','POST'].includes(method)) {
+      const owner=config&&!config.password_hash&&await currentTenant(request,db);
+      if(!owner||owner.id!==config.owner_user_id||owner.company_id!=='pulse-demo'||owner.role!=='admin')
+        return error('Platform setup is not available with this session.',404);
+      if(method==='GET')return json({ready:true,company_id:adminCompany,username:adminUser});
+      const data=await jsonBody(request);
+      if(!securePassword(data?.password))return error('Generate a new password of at least 24 characters.',400);
+      const salt=crypto.randomUUID(), hash=await passwordHash(data.password,salt);
+      const changed=await db.prepare(`UPDATE platform_admin_config SET salt=?,password_hash=?,initialized_at=CURRENT_TIMESTAMP
+        WHERE id=1 AND owner_user_id=? AND password_hash IS NULL AND EXISTS (
+          SELECT 1 FROM users WHERE id=? AND company_id='pulse-demo' AND role='admin' AND disabled_at IS NULL
+        )`).bind(salt,hash,owner.id,owner.id).run();
+      if(!changed.meta.changes)return error('Setup is no longer available.',409);
+      await entry(db,'pulse-demo','platform_admin.initialized',adminUser).run();
+      return json({ok:true},201);
+    }
+    if(!config?.password_hash||!config.salt)return error('Platform sign-in has not been set up by the operator.',503);
+    const epoch=await sha('pulse-platform-admin-v1:'+config.salt+':'+config.password_hash);
     if(path==='/login'&&method==='POST') {
       const data=await jsonBody(request);
       if(!data)return error('Send a valid sign-in request.',400);
@@ -64,8 +82,8 @@ export async function handlePlatformAdmin(request,env) {
         VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=attempts+1 WHERE attempts<12 RETURNING attempts`).bind(key,expiry).first();
       if(!row)return json({error:'Too many sign-in attempts. Try again later.'},429,{'Retry-After':String(Math.ceil((expiry-now)/1000))});
       const password=typeof data.password==='string'&&data.password.length<=128?data.password:'';
-      const supplied=await sha('pulse-platform-admin-v1:'+password);
-      if(str(data.company_id,64).toLowerCase()!==adminCompany.toLowerCase()||str(data.username,80).toLowerCase()!==adminUser||!equalHex(supplied,epoch))
+      const supplied=await passwordHash(password,config.salt);
+      if(str(data.company_id,64).toLowerCase()!==adminCompany.toLowerCase()||str(data.username,80).toLowerCase()!==adminUser||!equalHex(supplied,config.password_hash))
         return error('Invalid company ID, username or password.',401);
       const token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
       await db.batch([

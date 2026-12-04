@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import worker from '../src/worker.js';
+import {passwordHash} from '../src/account-security.js';
 
 const sqlite=new DatabaseSync(':memory:');
 const migrations=new URL('../migrations/',import.meta.url);
@@ -29,7 +30,7 @@ const domain='https://pulse.fixture.invalid';
 const fakeSecret='LOCAL-ONLY-reylex-admin-fixture-2026';
 const initialEmail='demo-admin@example.invalid';
 const fakeUserPassword='LOCAL-ONLY-test-login-2026';
-const env={PULSE_DB:db,PULSE_ADMIN_PASSWORD:fakeSecret,ASSETS:{
+const env={PULSE_DB:db,ASSETS:{
   async fetch(req){
     assert.equal(new URL(req.url).pathname,'/admin-shell.txt');
     return new Response(readFileSync(new URL('../public/admin-shell.txt',import.meta.url),'utf8'));
@@ -58,11 +59,25 @@ assert(out.headers.get('Content-Security-Policy').includes("frame-ancestors 'non
 assert.equal(out.headers.get('Cache-Control'),'no-store');
 assert.match(out.content,/Sign in to PULSE Admin/);
 assert.doesNotMatch(out.content,/Work Orders|Preventive Maintenance|TEST SITE/i);
-await p('/login',{method:'POST',data:platformLogin,override:{PULSE_ADMIN_PASSWORD:'not-long'},status:503});
-await p('/companies',{status:401});
+await p('/login',{method:'POST',data:platformLogin,status:503});
+await p('/bootstrap',{status:404});
 await p('/login',{method:'POST',data:platformLogin,headers:{Origin:'https://another.fixture.invalid'},status:403});
 await call('/api/setup',{method:'POST',data:{...user('demo-admin','admin'),company_id:'pulse-demo',email:initialEmail}});
 const demo=(await login('pulse-demo','demo-admin')).cookie;
+const demoId=(await call('/api/me',{session:demo})).content.user.id;
+await call('/api/users',{method:'POST',data:user('another-demo-admin','admin'),session:demo,status:201});
+const otherDemo=(await login('pulse-demo','another-demo-admin')).cookie;
+sqlite.prepare('INSERT INTO platform_admin_config(id,owner_user_id) VALUES(1,?)').run(demoId);
+await p('/bootstrap',{session:otherDemo,status:404});
+await post('/bootstrap',{password:fakeSecret},otherDemo,404);
+await p('/bootstrap',{status:404});
+assert.equal((await p('/bootstrap',{session:demo})).content.ready,true);
+await post('/bootstrap',{password:'too short'},demo,400);
+await post('/bootstrap',{password:fakeSecret},demo,201);
+const stored=sqlite.prepare('SELECT password_hash,salt FROM platform_admin_config WHERE id=1').get();
+assert.notEqual(stored.password_hash,fakeSecret);
+assert.equal(stored.password_hash,await passwordHash(fakeSecret,stored.salt));
+await post('/bootstrap',{password:fakeSecret},demo,404);
 await p('/companies',{session:demo,status:401});
 await login('Pulse-Admin','jmyall',fakeSecret,401);
 out=await post('/login',platformLogin);
@@ -71,7 +86,7 @@ assert.match(out.headers.get('Set-Cookie'),/HttpOnly; SameSite=Strict/);
 assert.match(out.headers.get('Set-Cookie'),/Path=\/api\/platform-admin; Secure/);
 assert.equal((await p('/session',{session:root})).content.username,'jmyall');
 await call('/api/orders',{session:root,status:401});
-console.log('PASS separate admin page, configurable secret, scoped sessions and sign-in boundaries');
+console.log('PASS owner-bound one-time setup, salted hash, separate admin page and scoped sessions');
 
 const alpha='alpha-demo', beta='beta-demo';
 const company=(id,administrator,seat_limit=2)=>({id,name:id,plan:'QA',seat_limit,administrator});
@@ -123,9 +138,14 @@ const refreshed=(await p('/companies',{session:root})).content.companies.find(c=
 assert.equal(refreshed.plan,'Trial');assert.equal(refreshed.seat_limit,3);assert.equal(refreshed.active_users,2);
 console.log('PASS role changes, password reset, disable/reactivate, last-admin protection and seat usage');
 
-await p('/session',{session:root,override:{PULSE_ADMIN_PASSWORD:'LOCAL-ONLY-a-different-random-fixture-secret'},status:401});
 await post('/logout',{},root);
 await p('/session',{session:root,status:401});
+const beforeRotation=(await post('/login',platformLogin)).cookie;
+const anotherSalt=crypto.randomUUID();
+const rotated='LOCAL-ONLY-different-fixture-secret-for-rotation';
+sqlite.prepare('UPDATE platform_admin_config SET salt=?,password_hash=? WHERE id=1').run(anotherSalt,await passwordHash(rotated,anotherSalt));
+await p('/session',{session:beforeRotation,status:401});
+await post('/login',{...platformLogin,password:rotated});
 for(let i=0;i<12;i++)await p('/login',{method:'POST',data:{...platformLogin,password:'wrong'},headers:{'CF-Connecting-IP':'192.0.2.50'},status:401});
 await p('/login',{method:'POST',data:platformLogin,headers:{'CF-Connecting-IP':'192.0.2.50'},status:429});
 console.log('PASS credential rotation, logout invalidation and throttling');
