@@ -33,7 +33,11 @@ export async function onRequest({request,env}){
  if(path==='login'&&method==='POST'){
   const b=await body(request),company=companyId(b.company_id),username=usernameOf(b.username);if(!company||!username)return json({error:'Company ID and username required'},400);const u=await db.prepare('SELECT * FROM users WHERE company_id=? AND username=? AND disabled_at IS NULL').bind(company,username).first();
   if(!u||await passwordHash(String(b.password||''),u.salt)!==u.password_hash)return json({error:'Invalid email or password'},401);
-  const token=uid()+uid();await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha(token),u.id,Date.now()+7*86400000).run();return json({user:{id:u.id,name:u.name,email:u.email,role:u.role,company_id:u.company_id,username:u.username}},200,{'Set-Cookie':cookie(token,604800)});
+  const token=uid()+uid();
+  // Do not issue a session verified against a password that changed mid-login.
+  const issued=await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?,id,? FROM users WHERE id=? AND password_hash=? AND disabled_at IS NULL').bind(await sha(token),Date.now()+7*86400000,u.id,u.password_hash).run();
+  if(!issued.meta.changes)return json({error:'Invalid email or password'},401);
+  return json({user:{id:u.id,name:u.name,email:u.email,role:u.role,company_id:u.company_id,username:u.username}},200,{'Set-Cookie':cookie(token,604800)});
  }
  if(path==='logout'&&method==='POST'){const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)pulse_session=([^;]+)/)?.[1];if(token)await db.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await sha(token)).run();return json({ok:true},200,{'Set-Cookie':cookie('',0)})}
  if(path==='ticket'&&method==='POST'){
@@ -288,7 +292,34 @@ export async function onRequest({request,env}){
   const target=await db.prepare('SELECT site_id,assigned_to FROM work_orders WHERE id=? AND company_id=?').bind(match[1],user.company_id).first();if(!target||!await allowedSite(db,user,target.site_id))return json({error:'Work order not found'},404);if(user.role==='technician'&&target.assigned_to!==user.id)return json({error:'Only your assigned work orders may be updated'},403);const nextAssignee=user.role==='technician'?target.assigned_to:(Object.prototype.hasOwnProperty.call(b,'assigned_to')?assigned:target.assigned_to);if(nextAssignee&&!await db.prepare('SELECT id FROM users WHERE id=? AND company_id=?').bind(nextAssignee,user.company_id).first())return json({error:'Invalid assignee'},400);const r=await db.prepare('UPDATE work_orders SET status=?,assigned_to=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND company_id=?').bind(status,nextAssignee,match[1],user.company_id).run();if(r.meta.changes)await audit(db,user,'order.updated','work_order',match[1],{status,assigned:nextAssignee});return json({ok:r.meta.changes>0});
  }
  if(path==='users/assignable'&&method==='GET'){const rows=await db.prepare('SELECT id,name,role FROM users WHERE company_id=? ORDER BY name').bind(user.company_id).all();return json({users:rows.results})}
- if(path==='users'&&method==='GET'&&user.role==='admin'){const rows=await db.prepare('SELECT id,name,email,username,company_id,role,created_at FROM users WHERE company_id=? ORDER BY name').bind(user.company_id).all();return json({users:rows.results})}
+ if(path==='users'&&method==='GET'&&user.role==='admin'){const rows=await db.prepare('SELECT id,name,email,username,company_id,role,created_at,disabled_at FROM users WHERE company_id=? ORDER BY name').bind(user.company_id).all();return json({users:rows.results})}
+ const resetUser=path.match(/^users\/([a-zA-Z0-9-]{1,80})\/password$/);
+ if(resetUser&&method==='POST'){
+  if(user.role!=='admin')return json({error:'Administrator required'},403);
+  const origin=request.headers.get('Origin');
+  if((origin&&origin!==url.origin)||request.headers.get('Sec-Fetch-Site')==='cross-site')return json({error:'Cross-site request not allowed'},403);
+  if(request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return json({error:'JSON request required'},415);
+  const b=await body(request),replacement=b?.password,current=b?.current_password;
+  if(!validNewPassword(replacement)||typeof current!=='string'||!current.length||current.length>1024)return json({error:'Enter your current password and a new password of 12 to 128 characters'},400);
+  if(replacement===current)return json({error:'Choose a different password from your own'},400);
+  const target=await db.prepare('SELECT id,role FROM users WHERE id=? AND company_id=? AND disabled_at IS NULL').bind(resetUser[1],user.company_id).first();
+  if(!target)return json({error:'Active company user not found'},404);
+  if(target.id===user.id||!roles.includes(target.role)||target.role==='admin')return json({error:'Administrator passwords must be reset through PULSE Admin'},403);
+  const actor=await db.prepare("SELECT salt,password_hash FROM users WHERE id=? AND company_id=? AND role='admin' AND disabled_at IS NULL").bind(user.id,user.company_id).first();
+  if(!actor||await passwordHash(current,actor.salt)!==actor.password_hash)return json({error:'Your current password is incorrect'},403);
+  const salt=uid(),hash=await passwordHash(replacement,salt);
+  // D1 executes the batch atomically. The fresh salt gates the session purge and audit row.
+  const [changed]=await db.batch([
+   db.prepare(`UPDATE users SET salt=?,password_hash=? WHERE id=? AND company_id=? AND role=? AND disabled_at IS NULL
+     AND EXISTS (SELECT 1 FROM users WHERE id=? AND company_id=? AND role='admin' AND disabled_at IS NULL AND password_hash=?)`)
+    .bind(salt,hash,target.id,user.company_id,target.role,user.id,user.company_id,actor.password_hash),
+   db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE id=? AND company_id=? AND salt=?)').bind(target.id,user.company_id,salt),
+   db.prepare("INSERT INTO audit_events(id,company_id,actor_id,action,entity_type,entity_id,details) SELECT ?,company_id,?,'user.password_reset','user',id,'{}' FROM users WHERE id=? AND company_id=? AND salt=?").bind(uid(),user.id,target.id,user.company_id,salt)
+  ]);
+  if(!changed.meta.changes)return json({error:'The account changed. Refresh and try again.'},409);
+  return json({ok:true},200,{'Cache-Control':'no-store'});
+ }
+
  if(path==='users'&&method==='POST'&&user.role==='admin'){
   const b=await body(request),name=clean(b.name,100),email=clean(b.email,180).toLowerCase(),username=usernameOf(b.username),password=String(b.password??''),role=clean(b.role,30);
   if(!name||!/^\S+@\S+\.\S+$/.test(email)||!username||!/^[a-z0-9._-]+$/.test(username)||!validNewPassword(password)||!roles.includes(role))return json({error:'Invalid user fields or password shorter than 12 characters'},400);

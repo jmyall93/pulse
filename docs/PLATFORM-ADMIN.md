@@ -30,3 +30,13 @@ Seat management does not charge a card or call a billing provider. Existing comp
 ## Test without touching live D1
 
 Run `node tests/platform-admin.mjs` and `node tests/qa-smoke.mjs` with Node 24. Both use a fresh in-memory database. The platform suite covers owner-bound bootstrap, salted verifiers, separate sessions, rollback, tested company isolation, seat caps, role/password/status changes, logout and throttling. These are targeted tests, not a comprehensive multi-tenant security certification. The legacy `functions/api` Cloudflare Pages code is not the Worker entry point for this console and must not share its database.
+
+### Company-admin password resets
+
+In the regular PULSE workspace, open **Settings → Administration → Company Users**.
+A company administrator can reset an active non-admin account from that company.
+Confirm your own password, then enter a new password or generate one. Save it
+securely before submitting and share it through a secure channel. Existing
+sessions are revoked, and the company audit log records the reset without the
+password. Administrator accounts are managed separately in **PULSE Admin**.
+No database migration is required for this feature.

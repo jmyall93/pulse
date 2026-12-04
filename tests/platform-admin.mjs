@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
+import {runInNewContext} from 'node:vm';
 import worker from '../src/worker.js';
 import {passwordHash} from '../src/account-security.js';
 
@@ -137,6 +138,80 @@ assert((await p('/companies/'+alpha+'/audit',{session:root})).content.events.som
 const refreshed=(await p('/companies',{session:root})).content.companies.find(c=>c.id===alpha);
 assert.equal(refreshed.plan,'Trial');assert.equal(refreshed.seat_limit,3);assert.equal(refreshed.active_users,2);
 console.log('PASS role changes, password reset, disable/reactivate, last-admin protection and seat usage');
+
+const employee=(await login(alpha,'alpha-tech',replacement)).cookie;
+const secondDevice=(await login(alpha,'alpha-tech',replacement)).cookie;
+const betaId=(await call('/api/me',{session:betaLogin})).content.user.id;
+const companyResetPassword='LOCAL-ONLY-company-reset-employment-test';
+const resetBody={current_password:fakeUserPassword,password:companyResetPassword};
+const reset=(id,session,status=200,data=resetBody,headers={})=>call('/api/users/'+id+'/password',{method:'POST',session,status,data,headers});
+await reset(sec,'',401);
+await reset(sec,employee,403);
+await reset(sec,root,401);
+await reset(sec,betaLogin,404);
+await reset(betaId,alphaLogin,404);
+await reset(firstId,alphaLogin,403);
+await reset(sec,alphaLogin,403,{...resetBody,current_password:'wrong password'});
+await reset(sec,alphaLogin,400,{...resetBody,password:'short'});
+await reset(sec,alphaLogin,400,{...resetBody,password:fakeUserPassword});
+await reset(sec,alphaLogin,403,resetBody,{Origin:'https://another.fixture.invalid'});
+await reset(sec,alphaLogin,415,resetBody,{'Content-Type':'text/plain'});
+assert.equal((await call('/api/me',{session:employee})).content.user.role,'manager');
+
+// Drive the shipped Settings user list and form into the same local Worker used above.
+const markup=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+const inlineScript=markup.split('<script>')[1].split('</script>')[0].replace(/^init\(\);$/m,'');
+const fakeDOM={};
+const input={type:'password',value:''};
+const submitButton={disabled:false};
+const fixtureForm={
+  elements:{namedItem:()=>input},querySelector:()=>submitButton,isConnected:true,
+  reset(){input.value='';fixtureForm.cleared=true;}
+};
+const byId={
+  root:{},companyPasswordReset:fixtureForm,companyResetError:{textContent:''},generateCompanyPassword:{},
+  revealCompanyPassword:{setAttribute(k,v){this[k]=v;}}
+};
+const context={
+  crypto,document:{getElementById:id=>byId[id],querySelector:()=>null,addEventListener(){}},window:{addEventListener(){}},
+  FormData:class { constructor(){return Object.entries({current_password:fakeUserPassword,password:input.value});} },
+  memberRows:(await call('/api/users',{session:alphaLogin})).content.users,firstId,sec,fakeDOM,
+  fetch:async(path,opts)=>worker.fetch(new Request(domain+path,{...opts,headers:{...opts.headers,Cookie:alphaLogin,Origin:domain}}),env,{})
+};
+runInNewContext(inlineScript+`
+  user={id:firstId,role:'admin'};data={users:{users:memberRows}};
+  fakeDOM.companyRows=companyUserRows();
+  drawer=(title,html)=>{fakeDOM.form=html;};
+  closeDrawer=()=>{fakeDOM.closed=true;};
+  toast=message=>{fakeDOM.toast=message;};
+  openPasswordReset(memberRows.findIndex(m=>m.id===sec));
+`,context);
+assert.equal(fakeDOM.companyRows.match(/>Reset password</g)?.length,1);
+assert.match(fakeDOM.companyRows,/alpha-tech/);
+assert.doesNotMatch(fakeDOM.companyRows,/beta-owner/);
+assert.match(fakeDOM.form,/Your current password/);
+byId.generateCompanyPassword.onclick();
+assert.match(input.value,/^[a-f0-9]{48}$/);
+byId.revealCompanyPassword.onclick();
+assert.equal(input.type,'text');
+input.value=companyResetPassword;
+await fixtureForm.onsubmit({preventDefault(){},currentTarget:fixtureForm});
+assert.equal(byId.companyResetError.textContent,'');
+assert(fixtureForm.cleared&&fakeDOM.closed);
+assert.match(fakeDOM.toast,/signed out on all devices/);
+await call('/api/me',{session:employee,status:401});
+await call('/api/me',{session:secondDevice,status:401});
+await login(alpha,'alpha-tech',replacement,401);
+await login(alpha,'alpha-tech',companyResetPassword);
+await call('/api/me',{session:alphaLogin});
+await call('/api/me',{session:betaLogin});
+const event=sqlite.prepare("SELECT company_id,actor_id,entity_id,details FROM audit_events WHERE action='user.password_reset' AND actor_id=?").get(firstId);
+assert.deepEqual({...event},{company_id:alpha,actor_id:firstId,entity_id:sec,details:'{}'});
+const newHash=sqlite.prepare('SELECT salt,password_hash FROM users WHERE id=?').get(sec);
+assert.equal(newHash.password_hash,await passwordHash(companyResetPassword,newHash.salt));
+await patch('/companies/'+alpha+'/users/'+sec,{role:'manager',active:false},root);
+await reset(sec,alphaLogin,404);
+console.log('PASS Settings reset flow, reauthentication, role and tenant boundaries, re-login and session revocation');
 
 await post('/logout',{},root);
 await p('/session',{session:root,status:401});
