@@ -1,6 +1,6 @@
 {
   "name": "pulse",
-  "main": "src/worker.js",
+  "main": "src/worker-entrypoint.js",
   "compatibility_date": "2026-10-09",
   "assets": {
     "directory": "./public",
