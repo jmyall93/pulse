@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>PULSE Admin | REYLEX</title>
+<link rel="stylesheet" href="/platform-admin.css">
+<script defer src="/platform-admin.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/admin" aria-label="PULSE Admin home">PULSE<span>.</span> <small>ADMIN</small></a>
+  <div><span class="admin-ident" id="identity" hidden></span> <button class="quiet" id="logout" type="button" hidden>Sign out</button></div>
+</header>
+<main>
+  <div class="notice error" id="notice" role="alert" hidden></div>
+  <div class="notice status" id="status" role="status" hidden></div>
+  <section class="panel login" id="signin">
+    <p class="eyebrow">REYLEX / PLATFORM ACCESS</p>
+    <h1>Sign in to PULSE Admin</h1>
+    <p class="muted">Manage company accounts, access and subscription seats.</p>
+    <form id="login">
+      <label>Company ID <input name="company_id" value="Pulse-Admin" readonly required></label>
+      <label>Username <input name="username" value="jmyall" autocomplete="username" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+  </section>
+  <section id="workspace" hidden>
+    <div class="heading">
+      <div><p class="eyebrow">REYLEX / PLATFORM ADMINISTRATION</p><h1>Companies &amp; access</h1><p class="muted">Create workspaces, manage users and control how many paid or demo seats they can use.</p></div>
+      <button type="button" id="new-company">Create company</button>
+    </div>
+    <div class="split">
+      <aside class="panel"><h2>Companies</h2><ul id="companies" class="companies"></ul></aside>
+      <section id="company" class="panel" aria-label="Company details">
+        <p id="empty-company" class="muted">Choose a company to manage.</p>
+        <div id="company-content" hidden>
+          <p class="eyebrow" id="company-id"></p><h2 id="company-name"></h2>
+          <div class="count-grid">
+            <div><span id="used-seats"></span><small>Active seats</small></div>
+            <div><span id="seat-limit"></span><small>Seat limit</small></div>
+            <div><span id="available-seats"></span><small>Available</small></div>
+          </div>
+          <form id="edit-company" class="compact">
+            <label>Company name <input name="name" maxlength="150" required></label>
+            <label>Subscription plan label <input name="plan" maxlength="50" required></label>
+            <label>Seat limit <input name="seat_limit" type="number" min="1" max="1000000" required></label>
+            <button class="quiet" type="submit">Save company</button>
+          </form>
+          <p class="muted small">Seat limits are enforced by PULSE. The plan label does not bill, charge or change a payment subscription.</p>
+          <div class="heading small-heading"><h3>Company users</h3><button type="button" class="quiet" id="add-user">Add user</button></div>
+          <div class="table-wrap">
+            <table><thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="users"></tbody></table>
+          </div>
+          <details><summary>Recent platform changes</summary><ul id="audit"></ul></details>
+        </div>
+      </section>
+    </div>
+  </section>
+</main>
+<dialog id="new-company-dialog">
+  <h2>Create a company</h2><p class="muted">This creates a separate workspace and its first administrator together.</p>
+  <form id="create-company">
+    <label>Company name <input name="name" maxlength="150" required></label>
+    <div class="compact">
+      <label>Company ID <input name="id" minlength="3" maxlength="63" pattern="[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9]" required></label>
+      <label>Plan label <input name="plan" value="demo" maxlength="50" required></label>
+      <label>Seat limit <input name="seat_limit" type="number" min="1" max="1000000" value="5" required></label>
+    </div>
+    <fieldset><legend>First company administrator</legend>
+      <label>Name <input name="admin_name" maxlength="100" required></label>
+      <label>Email <input name="admin_email" type="email" maxlength="180" required></label>
+      <label>Username <input name="admin_username" minlength="2" maxlength="80" required></label>
+      <label>Initial password <input name="admin_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+    </fieldset>
+    <p class="dialog-error" role="alert"></p>
+    <div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit">Create company &amp; admin</button></div>
+  </form>
+</dialog>
+<dialog id="user-dialog">
+  <h2 id="user-dialog-title"></h2>
+  <form id="manage-user">
+    <div id="create-user-fields">
+      <label>Name <input name="name" maxlength="100" required></label>
+      <label>Email <input name="email" type="email" maxlength="180" required></label>
+      <label>Username <input name="username" minlength="2" maxlength="80" required></label>
+    </div>
+    <label>Role <select name="role"><option value="technician">Technician</option><option value="viewer">Viewer</option><option value="supervisor">Supervisor</option><option value="manager">Manager</option><option value="admin">Company administrator</option></select></label>
+    <label id="active-label">Status <select name="active"><option value="true">Active</option><option value="false">Disabled</option></select></label>
+    <label><span id="pw-label">Initial password</span> <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128"></label>
+    <p class="muted small">Company administrators manage that company only. Changing a role or password, or disabling a user, ends that user’s existing sessions.</p>
+    <p class="dialog-error" role="alert"></p>
+    <div class="actions"><button type="button" class="quiet" data-close>Cancel</button><button type="submit">Save user</button></div>
+  </form>
+</dialog>
+</body>
+</html>

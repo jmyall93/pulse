@@ -1,11 +1,8 @@
+import { sha, passwordHash, roles, provisionUser, validNewPassword, isConstraint } from './account-security.js';
 const json=(v,s=200,headers={})=>new Response(JSON.stringify(v),{status:s,headers:{'Content-Type':'application/json',...headers}});
-const enc=new TextEncoder();
-const hex=b=>Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join('');
-async function sha(s){return hex(await crypto.subtle.digest('SHA-256',enc.encode(s)))}
-async function passwordHash(password,salt){const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256))}
 const cookie=(token,maxAge)=>`pulse_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
 const uid=()=>crypto.randomUUID();
-async function current(request,db){const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)pulse_session=([^;]+)/)?.[1];if(!token)return null;return await db.prepare('SELECT u.id,u.name,u.email,u.role,u.company_id,u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').bind(await sha(token),Date.now()).first()}
+async function current(request,db){const token=request.headers.get('Cookie')?.match(/(?:^|;\s*)pulse_session=([^;]+)/)?.[1];if(!token)return null;return await db.prepare('SELECT u.id,u.name,u.email,u.role,u.company_id,u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.disabled_at IS NULL').bind(await sha(token),Date.now()).first()}
 async function body(request){try{return await request.json()}catch{return {}}}
 const clean=(v,n=300)=>String(v??'').trim().slice(0,n);
 const companyId=v=>clean(v,64).toLowerCase();
@@ -34,7 +31,7 @@ export async function onRequest({request,env}){
  }
  if(path==='setup-status'&&method==='GET'){const row=await db.prepare('SELECT COUNT(*) AS n FROM users').first();return json({needsSetup:row.n===0})}
  if(path==='login'&&method==='POST'){
-  const b=await body(request),company=companyId(b.company_id),username=usernameOf(b.username);if(!company||!username)return json({error:'Company ID and username required'},400);const u=await db.prepare('SELECT * FROM users WHERE company_id=? AND username=?').bind(company,username).first();
+  const b=await body(request),company=companyId(b.company_id),username=usernameOf(b.username);if(!company||!username)return json({error:'Company ID and username required'},400);const u=await db.prepare('SELECT * FROM users WHERE company_id=? AND username=? AND disabled_at IS NULL').bind(company,username).first();
   if(!u||await passwordHash(String(b.password||''),u.salt)!==u.password_hash)return json({error:'Invalid email or password'},401);
   const token=uid()+uid();await db.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await sha(token),u.id,Date.now()+7*86400000).run();return json({user:{id:u.id,name:u.name,email:u.email,role:u.role,company_id:u.company_id,username:u.username}},200,{'Set-Cookie':cookie(token,604800)});
  }
@@ -294,8 +291,12 @@ export async function onRequest({request,env}){
  if(path==='users'&&method==='GET'&&user.role==='admin'){const rows=await db.prepare('SELECT id,name,email,username,company_id,role,created_at FROM users WHERE company_id=? ORDER BY name').bind(user.company_id).all();return json({users:rows.results})}
  if(path==='users'&&method==='POST'&&user.role==='admin'){
   const b=await body(request),name=clean(b.name,100),email=clean(b.email,180).toLowerCase(),username=usernameOf(b.username),password=String(b.password??''),role=clean(b.role,30);
-  if(!name||!/^\S+@\S+\.\S+$/.test(email)||!username||!/^[a-z0-9._-]+$/.test(username)||!password.length||!['admin','manager','supervisor','technician','viewer'].includes(role))return json({error:'Invalid user fields'},400);
-  const salt=uid();await db.prepare('INSERT INTO users(id,name,email,password_hash,salt,role,company_id,username) VALUES(?,?,?,?,?,?,?,?)').bind(uid(),name,email,await passwordHash(password,salt),salt,role,user.company_id,username).run();return json({ok:true},201);
+  if(!name||!/^\S+@\S+\.\S+$/.test(email)||!username||!/^[a-z0-9._-]+$/.test(username)||!validNewPassword(password)||!roles.includes(role))return json({error:'Invalid user fields or password shorter than 12 characters'},400);
+  try{
+   const id=await provisionUser(db,user.company_id,{name,email,username,password,role});
+   if(!id)return json({error:'All company seats are in use'},409);
+   return json({ok:true,id},201);
+  }catch(e){if(isConstraint(e))return json({error:'This email or company username is already in use'},409);throw e;}
  }
  return json({error:'Not found or not permitted'},404);
  }catch(e){console.error('PULSE API failure',JSON.stringify({route:path,name:e.name,message:e.message}));return json({error:'Request failed. See Cloudflare logs.'},500)}
