@@ -1,5 +1,6 @@
 import { onRequest, currentTenant } from './api.js';
 import { handlePlatformAdmin } from './platform-admin.js';
+import { handleReylexId } from './reylex-id.js';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -21,6 +22,7 @@ export default {
       headers.set('X-Content-Type-Options', 'nosniff');
       return new Response(asset.body, { status: asset.status, headers });
     }
+    if (url.pathname.startsWith('/api/reylex/')) return handleReylexId(request,env);
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
       return onRequest({ request, env, ctx });
     }
